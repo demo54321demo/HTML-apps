@@ -284,17 +284,39 @@ let shakeX = 0, shakeY = 0;
 let time = 0;
 
 // ── Gyroscope look-around ─────────────────────────────────────────────────────
-let gyroX = 0, gyroY = 0;       // smoothed tilt values
+let gyroX = 0, gyroY = 0; // accumulated tilt angle
 let gyroEnabled = false;
 
-let gyroOffsetX = 0, gyroOffsetY = 0;
+// Track previous raw values so we use DELTA not absolute
+// This stops jumps when iOS recalibrates or the values wrap
+let prevGamma = null, prevBeta = null;
 
 function startGyro() {
   window.addEventListener('deviceorientation', e => {
-    const rawX = (e.gamma || 0) / 60;
-    const rawY = ((e.beta  || 0) - 45) / 60;
-    gyroX = gyroX * 0.75 + rawX * 0.25;
-    gyroY = gyroY * 0.75 + rawY * 0.25;
+    const gamma = e.gamma || 0;
+    const beta  = e.beta  || 0;
+
+    if (prevGamma === null) {
+      // First reading — just store, don't move
+      prevGamma = gamma;
+      prevBeta  = beta;
+      return;
+    }
+
+    // Delta since last event — tiny tilts = tiny deltas
+    let dX = gamma - prevGamma;
+    let dY = beta  - prevBeta;
+
+    // Clamp large jumps (sensor glitch / wrap-around)
+    if (Math.abs(dX) > 15) dX = 0;
+    if (Math.abs(dY) > 15) dY = 0;
+
+    prevGamma = gamma;
+    prevBeta  = beta;
+
+    // Accumulate into gyroX/Y — sensitivity tuned so full tilt = ~±1.2 rad
+    gyroX = Math.max(-1.4, Math.min(1.4, gyroX + dX * 0.012));
+    gyroY = Math.max(-1.0, Math.min(1.0, gyroY + dY * 0.010));
   }, true);
   gyroEnabled = true;
 }
@@ -303,17 +325,23 @@ function enableGyro() {
   if (typeof DeviceOrientationEvent === 'undefined') return;
   if (typeof DeviceOrientationEvent.requestPermission === 'function') {
     DeviceOrientationEvent.requestPermission()
-      .then(state => { if (state === 'granted') { startGyro(); recentreGyro(); } })
+      .then(state => {
+        if (state === 'granted') {
+          prevGamma = null; prevBeta = null;
+          startGyro();
+        }
+      })
       .catch(console.warn);
   } else {
+    prevGamma = null; prevBeta = null;
     startGyro();
-    recentreGyro();
   }
 }
 
 function recentreGyro() {
-  gyroOffsetX = gyroX;
-  gyroOffsetY = gyroY;
+  // Reset accumulated position back to centre
+  gyroX = 0;
+  gyroY = 0;
 }
 
 // ── Colour palette — bright, light, space-like ────────────────────────────────
@@ -594,8 +622,8 @@ function animate() {
 
   // Camera stays at origin — rotate it to look around
   camera.position.set(0, 0, 0);
-  const targetRotY = gyroEnabled ? (gyroX - gyroOffsetX) * 1.2 : autoRotY;
-  const targetRotX = gyroEnabled ? (gyroY - gyroOffsetY) * 0.8 : autoRotX;
+  const targetRotY = gyroEnabled ? gyroX : autoRotY;
+  const targetRotX = gyroEnabled ? gyroY : autoRotX;
   camera.rotation.y += (targetRotY - camera.rotation.y) * 0.12;
   camera.rotation.x += (targetRotX - camera.rotation.x) * 0.12;
   // Shake stays as position nudge so it feels physical
